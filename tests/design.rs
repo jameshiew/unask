@@ -114,6 +114,13 @@ fn encore_counts_every_table_and_keeps_five_distinct_vetoes_per_reply() {
                 .unwrap();
             assert_eq!(trace.cost, 1);
             assert_ne!(trace.result, Value::Int(veto));
+            let bit = program
+                .send("cue", &[Value::Int(veto), Value::Bool(heads)])
+                .unwrap();
+            assert_eq!(bit, &trace.exchanges[0].reply);
+            let mut band = program.session();
+            band.reply(bit).unwrap();
+            assert_eq!(band.finish().unwrap(), trace);
             possible
                 .entry(trace.exchanges[0].reply.clone())
                 .or_default()

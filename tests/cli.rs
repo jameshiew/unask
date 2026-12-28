@@ -66,6 +66,19 @@ fn interactive_execution_requires_only_replies() {
 }
 
 #[test]
+fn the_sender_can_feed_a_separate_observer_one_bit() {
+    let source = "examples/encore.unask";
+    let (bit, private_errors) = unask(&["send", source, "cue"], "[1, true]\n", true);
+    assert!(private_errors.is_empty());
+    assert!(matches!(bit.as_str(), "0\n" | "1\n"));
+    let (song, prompts) = unask(&["run", source, "--interactive"], &bit, true);
+    assert_eq!(prompts, "ask cue? ");
+    assert!((2..=6).contains(&song.trim().parse::<i64>().unwrap()));
+    let (out, _) = unask(&["send", source, "cue"], "[1]", false);
+    assert!(out.is_empty());
+}
+
+#[test]
 fn json_transcript_never_contains_the_private_inputs() {
     let (trace, _) = unask(
         &[

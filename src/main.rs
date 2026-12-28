@@ -67,6 +67,19 @@ enum Command {
         source: File,
     },
     #[command(
+        about = "Run an invented sender using only its declared inputs",
+        long_about = "Read one JSON array from stdin in the sender's input order, including any private draws. Write only the public reply as JSON.",
+        after_help = "Example:\n  unask compile examples/encore.unask -o encore.json\n  echo '[3,true]' | unask send encore.json cue | unask run encore.json --interactive"
+    )]
+    Send {
+        #[arg(help = "Unask source or compiled certificate")]
+        file: PathBuf,
+        #[arg(help = "Name of the invented sender")]
+        sender: String,
+        #[arg(short, long, help = "Select the entry plan")]
+        plan: Option<String>,
+    },
+    #[command(
         about = "Execute source or a compiled certificate",
         after_help = "Examples:\n  unask run examples/speaker.unask 'vote=[true,false,true]' --trace\n  unask run examples/encore.unask veto=3\n  unask run examples/seats.unask --world '{\"s\":{\"row\":0,\"col\":1}}'\n  unask run examples/speaker.unask --interactive"
     )]
@@ -147,11 +160,33 @@ fn verify(
         .map_err(|e| e.to_string())
 }
 
+fn load(file: &File, limits: &Limits) -> Result<Program, String> {
+    let text = read(&file.file)?;
+    if text.trim_start().starts_with('{') {
+        verify(&text, None, file.plan.as_deref(), false, limits)
+    } else {
+        compile(file, &text, limits).map(|(program, _)| program)
+    }
+}
+
 fn counts(stats: &Stats) -> String {
-    format!(
-        "{} worlds, {} of {} sender tables feasible, {} states",
-        stats.worlds, stats.feasible_tables, stats.tables, stats.states
-    )
+    let mut parts = vec![format!(
+        "{} world{}",
+        stats.worlds,
+        if stats.worlds == 1 { "" } else { "s" }
+    )];
+    if stats.tables > 1 {
+        parts.push(format!(
+            "{} of {} sender tables feasible",
+            stats.feasible_tables, stats.tables
+        ));
+    }
+    parts.push(format!(
+        "{} state{}",
+        stats.states,
+        if stats.states == 1 { "" } else { "s" }
+    ));
+    parts.join(", ")
 }
 
 fn value(raw: &str) -> Result<Value, String> {
@@ -279,6 +314,18 @@ fn execute(cli: Cli) -> Result<String, String> {
                 cert.cost
             ))
         }
+        Command::Send { file, sender, plan } => {
+            if file == Path::new("-") {
+                return Err("stdin is reserved for the sender's private inputs".into());
+            }
+            let program = load(&File { file, plan }, &limits)?;
+            let inputs: Vec<Value> = serde_json::from_reader(io::stdin().lock())
+                .map_err(|e| format!("expected a JSON array of private inputs: {e}"))?;
+            let reply = program.send(&sender, &inputs).map_err(|e| e.to_string())?;
+            serde_json::to_string(reply)
+                .map(|s| s + "\n")
+                .map_err(|e| e.to_string())
+        }
         Command::Run {
             source,
             inputs: pairs,
@@ -290,12 +337,7 @@ fn execute(cli: Cli) -> Result<String, String> {
             if source.file == Path::new("-") && (interactive || world.as_deref() == Some("-")) {
                 return Err("stdin cannot provide both source and input".into());
             }
-            let text = read(&source.file)?;
-            let program = if text.trim_start().starts_with('{') {
-                verify(&text, None, source.plan.as_deref(), false, &limits)?
-            } else {
-                compile(&source, &text, &limits)?.0
-            };
+            let program = load(&source, &limits)?;
             let transcript = if interactive {
                 converse(&program)?
             } else {

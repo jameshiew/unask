@@ -24,6 +24,9 @@ compile +args:
 run +args:
     @cargo run --locked --quiet -- run "$@"
 
+send +args:
+    @cargo run --locked --quiet -- send "$@"
+
 verify +args:
     @cargo run --locked --quiet -- verify "$@"
 

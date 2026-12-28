@@ -24,6 +24,37 @@ pub struct Session<'a> {
 }
 
 impl Program {
+    pub fn send(&self, sender: &str, inputs: &[Value]) -> Result<&Value> {
+        let table = self
+            .certificate
+            .senders
+            .iter()
+            .find(|table| table.name == sender)
+            .ok_or_else(|| Error::Input(format!("unknown sender '{sender}'")))?;
+        let expected = table.rows[0].inputs.len();
+        if inputs.len() != expected {
+            return Err(Error::Input(format!(
+                "'{sender}' expects {expected} inputs, got {}",
+                inputs.len()
+            )));
+        }
+        table
+            .rows
+            .iter()
+            .find(|row| {
+                row.inputs
+                    .iter()
+                    .zip(inputs)
+                    .all(|(v, input)| v.matches(input))
+            })
+            .map(|row| &row.reply)
+            .ok_or_else(|| {
+                Error::Input(format!(
+                    "inputs do not match any admissible row of '{sender}'"
+                ))
+            })
+    }
+
     pub fn session(&self) -> Session<'_> {
         Session {
             certificate: &self.certificate,
