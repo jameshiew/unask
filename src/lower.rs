@@ -33,6 +33,7 @@ pub fn lower(program: &Program, plan: &Plan, budget: &Budget) -> Result<(Ir, Id)
         ir: Ir::default(),
         stack: vec![plan.name.clone()],
         calls: 0,
+        nesting: 0,
         pure: false,
         sender_ids: HashMap::new(),
     };
@@ -51,6 +52,7 @@ struct Builder<'a> {
     ir: Ir,
     stack: Vec<String>,
     calls: usize,
+    nesting: usize,
     pure: bool,
     sender_ids: HashMap<Loc, usize>,
 }
@@ -235,6 +237,18 @@ impl Builder<'_> {
     }
 
     fn expr(&mut self, expr: &Expr, env: &Env) -> Result<Id> {
+        if self.nesting >= 96 {
+            return Err(Error::Limit(
+                "expanded expression nesting is too deep".into(),
+            ));
+        }
+        self.nesting += 1;
+        let result = self.lower_expr(expr, env);
+        self.nesting -= 1;
+        result
+    }
+
+    fn lower_expr(&mut self, expr: &Expr, env: &Env) -> Result<Id> {
         let at = expr.at;
         let (ty, op) = match &expr.kind {
             ExprKind::Literal(v) => {

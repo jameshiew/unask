@@ -335,6 +335,9 @@ impl<'a> Parser<'a> {
         if self.eat("->") {
             ty = Type::Table(Box::new(ty), Box::new(self.ty(depth + 1)?));
         }
+        if depth == 0 {
+            ty.check_size()?;
+        }
         Ok(ty)
     }
 
@@ -372,7 +375,7 @@ impl<'a> Parser<'a> {
                     if names.is_empty() {
                         return Err(at.error("an enum must have members"));
                     }
-                    let ty = Type::Enum(name.clone(), names.clone());
+                    let ty = Type::Enum(name.clone(), names.clone().into());
                     for member in names {
                         if !definitions.insert(member.clone()) {
                             return Err(at.error(format!("duplicate enum member '{member}'")));

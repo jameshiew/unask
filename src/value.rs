@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::fmt::{self, Display, Formatter};
+use std::rc::Rc;
 
 use serde::{Deserialize, Serialize};
 
@@ -50,6 +51,15 @@ impl Display for Value {
 }
 
 impl Value {
+    fn cells(&self) -> usize {
+        1 + match self {
+            Self::Tuple(values) => values.iter().map(Self::cells).sum::<usize>(),
+            Self::Record(fields) => fields.values().map(Self::cells).sum(),
+            Self::Table { entries } => entries.iter().map(|(k, v)| k.cells() + v.cells()).sum(),
+            _ => 0,
+        }
+    }
+
     pub(crate) fn matches(&self, input: &Self) -> bool {
         match (self, input) {
             (Self::Table { entries }, Self::Tuple(values)) => {
@@ -79,7 +89,7 @@ impl Value {
 pub(crate) enum Type {
     Bool,
     Int(i64, i64),
-    Enum(String, Vec<String>),
+    Enum(String, Rc<[String]>),
     Tuple(Vec<Type>),
     Record(Vec<(String, Type)>),
     Table(Box<Type>, Box<Type>),
@@ -108,6 +118,34 @@ const MAX_CELLS: usize = 4_000_000;
 
 impl Type {
     pub const INTEGER: Self = Self::Int(i64::MIN, i64::MAX);
+
+    pub fn check_size(&self) -> Result<()> {
+        fn visit(ty: &Type, depth: usize, remaining: &mut usize) -> Result<()> {
+            if depth > 48 || *remaining == 0 {
+                return Err(Error::Limit("expanded type is too large".into()));
+            }
+            *remaining -= 1;
+            match ty {
+                Type::Record(fields) => {
+                    for (_, t) in fields {
+                        visit(t, depth + 1, remaining)?;
+                    }
+                }
+                Type::Tuple(types) => {
+                    for t in types {
+                        visit(t, depth + 1, remaining)?;
+                    }
+                }
+                Type::Table(key, value) => {
+                    visit(key, depth + 1, remaining)?;
+                    visit(value, depth + 1, remaining)?;
+                }
+                _ => {}
+            }
+            Ok(())
+        }
+        visit(self, 0, &mut 65_536)
+    }
 
     pub fn compatible(&self, other: &Type) -> bool {
         match (self, other) {
@@ -169,6 +207,7 @@ impl Type {
     }
 
     pub fn values(&self, limit: usize) -> Result<Vec<Value>> {
+        let limit = limit.min(MAX_CELLS);
         let too_large = || {
             Error::Limit(format!(
                 "domain {self} exceeds the enumeration limit ({limit})"
@@ -208,7 +247,8 @@ impl Type {
                     limit,
                     "function domain",
                 )?;
-                if count.saturating_mul(keys.len()) > MAX_CELLS {
+                let width = keys[0].cells() + values[0].cells();
+                if count.saturating_mul(keys.len()).saturating_mul(width) > MAX_CELLS {
                     return Err(too_large());
                 }
                 (0..count)
@@ -257,9 +297,10 @@ pub fn product<'a>(
     domains: &'a [Vec<Value>],
     limit: usize,
     label: &str,
-) -> Result<impl ExactSizeIterator<Item = Vec<Value>> + 'a> {
+) -> Result<impl ExactSizeIterator<Item = Vec<Value>> + Clone + 'a> {
     let count = checked_size(domains.iter().map(Vec::len), limit, label)?;
-    if count.saturating_mul(domains.len()) > MAX_CELLS {
+    let width: usize = domains.iter().map(|d| d[0].cells()).sum();
+    if count.saturating_mul(width) > MAX_CELLS {
         return Err(Error::Limit(format!("{label} contains too many values")));
     }
     Ok((0..count).map(|mut index| {

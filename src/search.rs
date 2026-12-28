@@ -26,6 +26,27 @@ pub fn split(provider: &Provider, worlds: &[usize]) -> BTreeMap<Value, Vec<usize
 }
 
 impl Model {
+    fn common_answer(&self, worlds: &[usize], budget: &Budget) -> Result<Option<&Value>> {
+        let first = &self.answers[worlds[0]];
+        if first.len() < 16 {
+            return Ok(first.iter().find(|answer| {
+                worlds[1..]
+                    .iter()
+                    .all(|&i| self.answers[i].contains(answer))
+            }));
+        }
+        let mut candidates: Vec<_> = first.iter().collect();
+        for &i in &worlds[1..] {
+            budget.check()?;
+            let answers: HashSet<_> = self.answers[i].iter().collect();
+            candidates.retain(|answer| answers.contains(answer));
+            if candidates.is_empty() {
+                break;
+            }
+        }
+        Ok(candidates.first().copied())
+    }
+
     pub fn violation(&self, worlds: &[usize]) -> Option<String> {
         for keep in &self.keeps {
             let mut distinct = HashSet::new();
@@ -36,11 +57,14 @@ impl Model {
                 }
             }
             if distinct.len() < keep.minimum {
+                let remain = if distinct.len() == 1 {
+                    "1 distinct value remains".to_owned()
+                } else {
+                    format!("{} distinct values remain", distinct.len())
+                };
                 return Some(format!(
-                    "Cannot keep {} at least {}. Only {} distinct value(s) remain.",
-                    keep.label,
-                    keep.minimum,
-                    distinct.len()
+                    "Cannot keep {} at least {}. Only {remain}.",
+                    keep.label, keep.minimum
                 ));
             }
         }
@@ -60,21 +84,24 @@ impl Model {
         None
     }
 
-    fn result_conflict(&self) -> Option<String> {
+    fn result_conflict(&self, budget: &Budget) -> Result<Option<String>> {
         if let Some(i) = self.answers.iter().position(Vec::is_empty) {
-            return Some(format!("no acceptable result in world {}", self.world(i)));
+            return Ok(Some(format!(
+                "no acceptable result in world {}",
+                self.world(i)
+            )));
         }
         for shadow in &self.shadows {
             for (i, &j) in shadow.partners.iter().enumerate() {
-                if !self.answers[i].iter().any(|v| self.answers[j].contains(v)) {
-                    return Some(format!(
+                if i < j && self.common_answer(&[i, j], budget)?.is_none() {
+                    return Ok(Some(format!(
                         "Cannot preserve shadow of {}.\nWorld A  {}  requires {}\nWorld B  {}  requires {}\nThese worlds must remain indistinguishable, but have no common result.",
                         self.inputs[shadow.axis].name,
                         self.world(i),
                         joined(&self.answers[i]),
                         self.world(j),
                         joined(&self.answers[j])
-                    ));
+                    )));
                 }
             }
         }
@@ -85,13 +112,13 @@ impl Model {
             }
             for (answer, worlds) in groups {
                 if let Some(reason) = self.violation(&worlds) {
-                    return Some(format!(
+                    return Ok(Some(format!(
                         "A result of {answer} alone breaks a promise. {reason}"
-                    ));
+                    )));
                 }
             }
         }
-        None
+        Ok(None)
     }
 }
 
@@ -101,7 +128,7 @@ enum Move {
 }
 
 struct Solution {
-    cost: u64,
+    cost: u128,
     first: Move,
 }
 
@@ -113,7 +140,7 @@ struct Search<'a> {
 }
 
 impl Search<'_> {
-    fn solve(&mut self, worlds: &[usize], depth: usize) -> Result<Option<u64>> {
+    fn solve(&mut self, worlds: &[usize], depth: usize) -> Result<Option<u128>> {
         self.budget.check()?;
         if let Some(cached) = self.memo.get(worlds) {
             return Ok(cached.as_ref().map(|s| s.cost));
@@ -130,11 +157,7 @@ impl Search<'_> {
         *self.states += 1;
         let best = if self.model.violation(worlds).is_some() {
             None
-        } else if let Some(answer) = self.model.answers[worlds[0]].iter().find(|answer| {
-            worlds[1..]
-                .iter()
-                .all(|&i| self.model.answers[i].contains(answer))
-        }) {
+        } else if let Some(answer) = self.model.common_answer(worlds, self.budget)? {
             Some(Solution {
                 cost: 0,
                 first: Move::Return(answer.clone()),
@@ -151,7 +174,7 @@ impl Search<'_> {
         let mut best: Option<Solution> = None;
         'question: for (id, provider) in self.model.providers.iter().enumerate() {
             self.budget.check()?;
-            let price = provider.question.cost;
+            let price = u128::from(provider.question.cost);
             if best.as_ref().is_some_and(|s| price >= s.cost) {
                 continue;
             }
@@ -164,11 +187,7 @@ impl Search<'_> {
                 let Some(child) = self.solve(group, depth + 1)? else {
                     continue 'question;
                 };
-                cost = cost.max(
-                    price
-                        .checked_add(child)
-                        .ok_or_else(|| Error::Limit("cost exceeds u64".into()))?,
-                );
+                cost = cost.max(price + child);
                 if best.as_ref().is_some_and(|s| cost >= s.cost) {
                     continue 'question;
                 }
@@ -243,24 +262,39 @@ impl Search<'_> {
     }
 }
 
-fn assignment(model: &Model, mut index: usize) -> Vec<Vec<Value>> {
+fn assignment(model: &Model, index: usize, mut stride: usize) -> Option<(Vec<Vec<Value>>, usize)> {
+    // Relabeling one sender's replies preserves every split, cost and promise.
     let mut tables = Vec::with_capacity(model.senders.len());
-    for sender in model.senders.iter().rev() {
+    let mut multiplicity = 1;
+    for sender in &model.senders {
+        let alphabet = sender.outputs.len();
+        let mut used = 0;
         let mut replies = Vec::with_capacity(sender.inputs.len());
         for _ in &sender.inputs {
-            replies.push(sender.outputs[index % sender.outputs.len()].clone());
-            index /= sender.outputs.len();
+            stride /= alphabet;
+            let label = index / stride % alphabet;
+            if label > used {
+                return None;
+            }
+            if label == used {
+                multiplicity *= alphabet - used;
+                used += 1;
+            }
+            replies.push(sender.outputs[label].clone());
         }
-        replies.reverse();
         tables.push(replies);
     }
-    tables.reverse();
-    tables
+    Some((tables, multiplicity))
 }
 
 pub fn synthesize(mut model: Model, source: &str, budget: &Budget) -> Result<(Certificate, Stats)> {
     let root: Vec<_> = (0..model.worlds.len()).collect();
-    if let Some(reason) = model.violation(&root).or_else(|| model.result_conflict()) {
+    let conflict = match model.violation(&root) {
+        Some(reason) => Some(reason),
+        None => model.result_conflict(budget)?,
+    };
+    budget.check()?;
+    if let Some(reason) = conflict {
         return Err(Error::Impossible { reason });
     }
     let tables = checked_size(
@@ -279,7 +313,10 @@ pub fn synthesize(mut model: Model, source: &str, budget: &Budget) -> Result<(Ce
     let mut best = None;
     let mut failures = BTreeMap::new();
     for index in 0..tables {
-        let assignment = assignment(&model, index);
+        budget.check()?;
+        let Some((assignment, multiplicity)) = assignment(&model, index, tables) else {
+            continue;
+        };
         model.set_tables(&assignment);
         let mut search = Search {
             model: &model,
@@ -288,27 +325,36 @@ pub fn synthesize(mut model: Model, source: &str, budget: &Budget) -> Result<(Ce
             states: &mut stats.states,
         };
         if let Some(cost) = search.solve(&root, 0)? {
-            stats.feasible_tables += 1;
+            stats.feasible_tables += multiplicity;
             if best.as_ref().is_none_or(|(price, _, _)| cost < *price) {
                 let mut nodes = Vec::new();
                 search.tree(root.clone(), &mut nodes);
                 best = Some((cost, nodes, assignment));
             }
+            if cost == 0 {
+                stats.feasible_tables = tables;
+                break;
+            }
         } else if best.is_none() && failures.len() < 64 {
             let mut reason = String::new();
             search.explain(&root, 0, &mut reason);
-            *failures.entry(reason).or_insert(0usize) += 1;
+            *failures.entry(reason).or_insert(0usize) += multiplicity;
         }
     }
+    budget.check()?;
     let Some((cost, nodes, assignment)) = best else {
         let mut reason = String::new();
         if !model.senders.is_empty() {
-            let _ = writeln!(reason, "0 of {tables} sender tables work.");
+            let _ = writeln!(
+                reason,
+                "0 of {tables} sender tables work. Failures grouped up to reply renaming:"
+            );
         }
         let mut reported = 0;
         for (why, count) in failures {
             if !model.senders.is_empty() {
-                let _ = writeln!(reason, "{count} table(s):");
+                let noun = if count == 1 { "table" } else { "tables" };
+                let _ = writeln!(reason, "{count} {noun}:");
             }
             reason.push_str(&why);
             reported += count;
@@ -348,7 +394,10 @@ pub fn synthesize(mut model: Model, source: &str, budget: &Budget) -> Result<(Ce
         providers: model.providers,
         senders,
         nodes,
-        cost,
+        cost: cost
+            .try_into()
+            .map_err(|_| Error::Limit("optimal cost exceeds u64".into()))?,
     };
+    budget.check()?;
     Ok((certificate, stats))
 }

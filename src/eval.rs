@@ -67,6 +67,7 @@ impl std::ops::Index<Id> for Arena {
 
 impl Arena {
     pub fn push(&mut self, at: Loc, ty: Type, op: Op) -> Result<Id> {
+        ty.check_size()?;
         let mut choice = matches!(op, Op::Choice(_));
         let mut draw = matches!(op, Op::World(_, true));
         let mut depth = 1;

@@ -89,6 +89,19 @@ fn an_expensive_direct_observation_can_lose_to_cheaper_splits() {
     .unwrap();
     assert_eq!(program.certificate().cost, 5);
     assert_eq!(program.session().question().unwrap().name, "high");
+    let large_cost = compile(
+        "
+        plan p {
+            hidden x: 0..3
+            ask expensive = x / 2 cost 18446744073709551615
+            ask low = x % 2
+            ask cheap = x
+            return x
+        }
+    ",
+    )
+    .unwrap();
+    assert_eq!(large_cost.certificate().cost, 1);
 }
 
 #[test]
@@ -141,6 +154,20 @@ fn pure_functions_and_short_circuit_expressions() {
 
 #[test]
 fn offer_calls_join_before_projection_and_let_shares_one_choice() {
+    let narrowed = "
+        fn identity(n: 1..1) = n
+        plan choose { offer x: Bit when x == 1 }
+        plan main { return identity(choose()) }
+    ";
+    assert_eq!(
+        compile(narrowed)
+            .unwrap()
+            .session()
+            .finish()
+            .unwrap()
+            .result,
+        Value::Int(1)
+    );
     let shared = "
         plan choose { offer v: Bit when true }
         plan main {
@@ -198,6 +225,27 @@ fn multiple_senders_are_chosen_jointly_and_only_see_their_inputs() {
     assert_eq!(program.certificate().cost, 3);
     assert_eq!(program.certificate().senders.len(), 2);
     fails(&source.replace("y(b)", "y(a)"), "0 of 16");
+}
+
+#[test]
+fn equivalent_reply_labels_count_as_distinct_sender_tables() {
+    let source = "plan p { hidden x: Bit invent q(x) -> 1..3 return x }";
+    let limits = Limits {
+        max_states: 4,
+        ..Limits::default()
+    };
+    let (program, stats) = compile_with(source, None, &limits).unwrap();
+    assert_eq!((stats.tables, stats.feasible_tables), (9, 6));
+    assert_eq!(program.certificate().cost, 1);
+
+    let source = "plan p { hidden x: 1..20 invent q(x) -> Bit return 7 }";
+    let limits = Limits {
+        max_states: 1,
+        ..Limits::default()
+    };
+    let (program, stats) = compile_with(source, None, &limits).unwrap();
+    assert_eq!((stats.tables, stats.feasible_tables), (1 << 20, 1 << 20));
+    assert_eq!(program.certificate().cost, 0);
 }
 
 #[test]
@@ -322,6 +370,30 @@ fn both_conditional_branches_contribute_to_the_inferred_range() {
     }",
         "outside",
     );
+}
+
+#[test]
+fn expanded_calls_types_and_nested_tables_respect_limits() {
+    let mut functions = String::from("fn f0(x) = x\n");
+    for i in 1..=42 {
+        functions.push_str(&format!(
+            "fn f{i}(x) = {}f{}(x)\n",
+            "not ".repeat(48),
+            i - 1
+        ));
+    }
+    functions.push_str("plan p { return f42(false) }");
+    assert!(matches!(compile(&functions), Err(Error::Limit(_))));
+
+    let mut aliases = String::from("type T0 = Bit\n");
+    for i in 0..30 {
+        aliases.push_str(&format!("type T{} = (T{i}, T{i})\n", i + 1));
+    }
+    aliases.push_str("plan p { hidden x: T30 return true }");
+    assert!(matches!(compile(&aliases), Err(Error::Limit(_))));
+
+    let nested = "plan p { hidden x: 1..4096 -> 1..4096 -> 0..0 return true }";
+    assert!(matches!(compile(nested), Err(Error::Limit(_))));
 }
 
 #[test]

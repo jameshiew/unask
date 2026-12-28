@@ -157,33 +157,37 @@ impl Model {
         let choices = domains(ir.choices.iter(), limit)?;
         let mut replacements = vec![Vec::new(); ir.shadows.len()];
         let mut indices = vec![HashMap::new(); ir.senders.len()];
-        let mut work = 0usize;
-        for world in product(&axes, limit, "world count")? {
+        let worlds = product(&axes, limit, "world count")?;
+        let assignments = product(&choices, limit, "joint offer choices")?;
+        let work_per_world =
+            assignments.len() + ir.questions.len() + ir.keeps.len() + ir.shadows.len();
+        let max_worlds = 8_000_000 / work_per_world;
+        if ir.filters.is_empty() && worlds.len() > max_worlds {
+            return Err(Error::Limit("the finite model is too large".into()));
+        }
+        for world in worlds {
             budget.check()?;
             let mut eval = ir.arena.evaluator(&world);
             if !satisfies(&mut eval, &ir.filters)? {
                 continue;
             }
-            let assignments = product(&choices, limit, "joint offer choices")?;
-            work = work.saturating_add(
-                assignments.len() + ir.questions.len() + ir.keeps.len() + ir.shadows.len(),
-            );
-            if work > 8_000_000 {
+            if self.worlds.len() >= max_worlds {
                 return Err(Error::Limit("the finite model is too large".into()));
             }
             let mut seen = HashSet::new();
             let mut answers = Vec::new();
-            for assignment in assignments {
+            for assignment in assignments.clone() {
                 budget.check()?;
                 eval.set_choices(assignment);
+                if !satisfies(&mut eval, &ir.constraints)? {
+                    continue;
+                }
                 for &id in &ir.checks {
                     eval.get(id)?;
                 }
-                if satisfies(&mut eval, &ir.constraints)? {
-                    let answer = eval.get(result)?;
-                    if seen.insert(answer.clone()) {
-                        answers.push(answer);
-                    }
+                let answer = eval.get(result)?;
+                if seen.insert(answer.clone()) {
+                    answers.push(answer);
                 }
             }
             self.answers.push(answers);
@@ -217,6 +221,9 @@ impl Model {
             return Err(Error::Model(
                 "where clauses leave no admissible worlds".into(),
             ));
+        }
+        if ir.shadows.is_empty() {
+            return Ok(());
         }
         let ids: HashMap<_, _> = self
             .worlds
