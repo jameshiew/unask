@@ -1,0 +1,12 @@
+plan stayForCredits {
+    hidden extra : Bool
+    hidden lives : Bool
+    hidden extraIsBlue : Bool
+
+    ask guide = extraIsBlue cost 2
+    ask blue = if extraIsBlue then extra else lives
+    ask red = if extraIsBlue then lives else extra
+
+    keep lives at least 2
+    return extra
+}

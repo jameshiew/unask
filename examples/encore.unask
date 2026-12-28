@@ -1,0 +1,9 @@
+plan encore {
+    hidden veto : 1..6
+    draw heads : Bool
+
+    invent cue(veto, heads) -> Bit
+
+    keep veto at least 5
+    offer song : 1..6 when song != veto
+}

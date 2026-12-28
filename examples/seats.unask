@@ -1,0 +1,24 @@
+type Seat = { row: Bit, col: Bit }
+
+plan row(s: Seat) {
+    ask r = s.row
+    keep s at least 2
+    return s.row
+}
+
+plan col(s: Seat) {
+    ask c = s.col
+    keep s at least 2
+    return s.col
+}
+
+plan locate {
+    hidden s : Seat
+    return (row(s), col(s))
+}
+
+plan onDiagonal {
+    hidden s : Seat
+    ask stripe = s.row == s.col
+    return row(s) == col(s)
+}

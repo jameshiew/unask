@@ -1,0 +1,12 @@
+enum Juror { Ada, Bo, Cy }
+
+plan speaker {
+    hidden vote : Juror -> Bool
+    let won = majority(vote)
+
+    ask read(p: Juror) = vote(p)
+    ask agree(p: Juror, q: Juror) = vote(p) == vote(q)
+
+    shadow vote as (p => not vote(p))
+    offer p : Juror when vote(p) == won
+}
