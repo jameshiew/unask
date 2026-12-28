@@ -1,5 +1,9 @@
 # Unask
 
+> ⚠️ **AI-Generated Experiment**
+>
+> I haven't reviewed or understood the code or documents in this repo.
+
 Unask compiles small, finite decision problems into decision trees. You
 describe the questions available, the results you can accept, and what must
 remain private. Unask finds a strategy that minimizes the **worst-case total
